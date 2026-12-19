@@ -1,0 +1,55 @@
+//ESP32 Arduino code
+// ---------------- PIN SETTINGS ----------------
+
+int fogSensor = 34;
+int fogLight = 25;
+
+// ---------------- SETTINGS ----------------
+
+int fogThreshold = 1800;
+
+int sensorValue = 0;
+int fogStatus = 0;
+
+// ---------------- SETUP ----------------
+
+void setup()
+{
+    Serial.begin(115200);
+
+    pinMode(fogLight, OUTPUT);
+
+    digitalWrite(fogLight, LOW);
+
+    Serial.println("NightSight ESP32 Started");
+}
+
+// ---------------- MAIN LOOP ----------------
+
+void loop()
+{
+    // Read fog sensor
+    sensorValue = analogRead(fogSensor);
+
+    // Check visibility condition
+    if (sensorValue < fogThreshold)
+    {
+        fogStatus = 1;
+
+        digitalWrite(fogLight, HIGH);
+    }
+    else
+    {
+        fogStatus = 0;
+
+        digitalWrite(fogLight, LOW);
+    }
+
+    // Send information to Python
+    Serial.print("FOG,");
+    Serial.print(fogStatus);
+    Serial.print(",");
+    Serial.println(sensorValue);
+
+    delay(200);
+}

@@ -1,0 +1,6 @@
+Working flow
+1. USB Webcam: Captures the road environment.
+2. Laptop: Processes the video using Python, OpenCV and YOLO.
+3. ESP32: Reads the fog-sensor input and determines the visibility status.
+4. LED: Turns ON when the simulated fog reading crosses the threshold.
+5. Dashboard: Displays pedestrian detection, glare status, lane markings, traffic signs and fog status.

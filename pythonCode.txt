@@ -1,0 +1,366 @@
+#python code
+import cv2
+import serial
+import time
+import numpy as np
+from ultralytics import YOLO
+
+# ---------------- SETTINGS ----------------
+
+CAMERA_INDEX = 0
+ESP32_PORT = "COM5"       # Change this to your ESP32 COM port
+BAUD_RATE = 115200
+
+# ---------------- LOAD MODELS ----------------
+
+print("Loading pedestrian detection model...")
+person_model = YOLO("yolov8n.pt")
+
+# Optional traffic sign model
+sign_model = None
+
+try:
+    sign_model = YOLO("models/traffic_sign_model.pt")
+    print("Traffic sign model loaded.")
+except Exception:
+    print("Traffic sign model not found. Sign detection disabled.")
+
+# ---------------- CONNECT CAMERA ----------------
+
+camera = cv2.VideoCapture(CAMERA_INDEX)
+
+if not camera.isOpened():
+    print("Camera not found!")
+    exit()
+
+camera.set(cv2.CAP_PROP_FRAME_WIDTH, 960)
+camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 540)
+
+# ---------------- CONNECT ESP32 ----------------
+
+esp32 = None
+
+try:
+    esp32 = serial.Serial(ESP32_PORT, BAUD_RATE, timeout=0.1)
+    time.sleep(2)
+    print("ESP32 connected.")
+except Exception as error:
+    print("ESP32 not connected:", error)
+
+fog_status = 0
+sensor_value = 0
+
+# ---------------- GLARE DETECTION ----------------
+
+def detect_glare(frame):
+
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+    bright_pixels = cv2.threshold(
+        gray, 225, 255, cv2.THRESH_BINARY
+    )[1]
+
+    total_pixels = gray.size
+    bright_count = cv2.countNonZero(bright_pixels)
+
+    glare_percentage = (bright_count / total_pixels) * 100
+
+    if glare_percentage > 2.0:
+        glare_status = "HIGH GLARE"
+    else:
+        glare_status = "NORMAL"
+
+    # Improve local contrast
+    lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+
+    l_channel, a_channel, b_channel = cv2.split(lab)
+
+    clahe = cv2.createCLAHE(
+        clipLimit=2.0,
+        tileGridSize=(8, 8)
+    )
+
+    improved = clahe.apply(l_channel)
+
+    result = cv2.merge((improved, a_channel, b_channel))
+    result = cv2.cvtColor(result, cv2.COLOR_LAB2BGR)
+
+    return result, glare_status, glare_percentage
+
+
+# ---------------- LANE DETECTION ----------------
+
+def detect_lanes(frame):
+
+    height, width = frame.shape[:2]
+
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+    edges = cv2.Canny(gray, 50, 150)
+
+    mask = np.zeros_like(edges)
+
+    polygon = np.array([[
+        (0, height),
+        (width, height),
+        (width, int(height * 0.55)),
+        (0, int(height * 0.55))
+    ]], dtype=np.int32)
+
+    cv2.fillPoly(mask, polygon, 255)
+
+    road_edges = cv2.bitwise_and(edges, mask)
+
+    lines = cv2.HoughLinesP(
+        road_edges,
+        1,
+        np.pi / 180,
+        50,
+        minLineLength=50,
+        maxLineGap=100
+    )
+
+    if lines is not None:
+        for line in lines:
+            x1, y1, x2, y2 = line[0]
+
+            cv2.line(
+                frame,
+                (x1, y1),
+                (x2, y2),
+                (0, 255, 0),
+                3
+            )
+
+    return frame
+
+
+# ---------------- PEDESTRIAN DETECTION ----------------
+
+def detect_pedestrians(frame):
+
+    results = person_model(
+        frame,
+        conf=0.40,
+        classes=[0],
+        verbose=False
+    )
+
+    pedestrian_count = 0
+
+    for result in results:
+
+        for box in result.boxes:
+
+            x1, y1, x2, y2 = map(
+                int, box.xyxy[0].tolist()
+            )
+
+            pedestrian_count += 1
+
+            cv2.rectangle(
+                frame,
+                (x1, y1),
+                (x2, y2),
+                (0, 0, 255),
+                2
+            )
+
+            cv2.putText(
+                frame,
+                "PEDESTRIAN",
+                (x1, max(20, y1 - 10)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.6,
+                (0, 0, 255),
+                2
+            )
+
+    return frame, pedestrian_count
+
+
+# ---------------- TRAFFIC SIGN DETECTION ----------------
+
+def detect_signs(frame):
+
+    detected_signs = []
+
+    if sign_model is None:
+        return frame, detected_signs
+
+    results = sign_model(frame, conf=0.40, verbose=False)
+
+    for result in results:
+
+        for box in result.boxes:
+
+            x1, y1, x2, y2 = map(
+                int, box.xyxy[0].tolist()
+            )
+
+            class_id = int(box.cls[0])
+
+            sign_name = sign_model.names[class_id]
+
+            detected_signs.append(sign_name)
+
+            cv2.rectangle(
+                frame,
+                (x1, y1),
+                (x2, y2),
+                (255, 0, 0),
+                2
+            )
+
+            cv2.putText(
+                frame,
+                sign_name,
+                (x1, max(20, y1 - 10)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.6,
+                (255, 0, 0),
+                2
+            )
+
+    return frame, detected_signs
+
+
+# ---------------- ESP32 DATA ----------------
+
+def read_esp32():
+
+    global fog_status, sensor_value
+
+    if esp32 is None:
+        return
+
+    try:
+        while esp32.in_waiting:
+
+            data = esp32.readline().decode(
+                "utf-8", errors="ignore"
+            ).strip()
+
+            parts = data.split(",")
+
+            if len(parts) == 3 and parts[0] == "FOG":
+
+                fog_status = int(parts[1])
+                sensor_value = int(parts[2])
+
+    except Exception:
+        pass
+
+
+# ---------------- MAIN PROGRAM ----------------
+
+print("NightSight started.")
+print("Press Q to exit.")
+
+while True:
+
+    success, frame = camera.read()
+
+    if not success:
+        print("Unable to read camera.")
+        break
+
+    # Read ESP32 sensor
+    read_esp32()
+
+    # Fog and visibility status
+    if fog_status == 1:
+        fog_text = "LOW VISIBILITY"
+    else:
+        fog_text = "NORMAL VISIBILITY"
+
+    # Glare detection
+    frame, glare_status, glare_percentage = detect_glare(frame)
+
+    # Pedestrian detection
+    frame, pedestrian_count = detect_pedestrians(frame)
+
+    # Lane detection
+    frame = detect_lanes(frame)
+
+    # Traffic sign detection
+    frame, detected_signs = detect_signs(frame)
+
+    # ---------------- DASHBOARD ----------------
+
+    cv2.putText(
+        frame,
+        "NIGHTSIGHT ROAD SAFETY SYSTEM",
+        (20, 30),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.8,
+        (0, 255, 255),
+        2
+    )
+
+    cv2.putText(
+        frame,
+        "Pedestrians: " + str(pedestrian_count),
+        (20, 65),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.6,
+        (0, 0, 255),
+        2
+    )
+
+    cv2.putText(
+        frame,
+        "Glare: " + glare_status,
+        (20, 95),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.6,
+        (255, 255, 0),
+        2
+    )
+
+    cv2.putText(
+        frame,
+        "Fog: " + fog_text,
+        (20, 125),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.6,
+        (255, 255, 0),
+        2
+    )
+
+    cv2.putText(
+        frame,
+        "Sensor: " + str(sensor_value),
+        (20, 155),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.6,
+        (255, 255, 255),
+        2
+    )
+
+    cv2.putText(
+        frame,
+        "Signs: " + str(detected_signs),
+        (20, 185),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.5,
+        (255, 150, 0),
+        2
+    )
+
+    cv2.imshow("NightSight", frame)
+
+    if cv2.waitKey(1) & 0xFF == ord("q"):
+        break
+
+
+# ---------------- CLOSE CONNECTIONS ----------------
+
+camera.release()
+
+if esp32 is not None:
+    esp32.close()
+
+cv2.destroyAllWindows()
+
+print("NightSight stopped.")

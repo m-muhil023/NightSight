@@ -1,0 +1,21 @@
+Hardware requirements
+1. ESP32 DOIT V4 development board
+2. USB Webcam
+3. Laptop / Computer
+4. Potentiometer (for fog-sensor simulation)
+5. LED (demonstration fog light)
+6. 220Ω Resistor
+7. Breadboard
+8. Jumper wires
+9. USB cable
+
+
+Software requirements
+1. Python 3
+2. Visual Studio Code (VS Code)
+3. Arduino IDE
+4. OpenCV
+5. Ultralytics YOLO
+6. NumPy
+7. PySerial
+8. Git and GitHub
